@@ -76,7 +76,7 @@ final class SchedulerWorkCommand extends Command
             $leaseManager   = new RunLeaseManager($this->runRepo, $config->leaseTtlSeconds);
             $lockManager    = new SchedulerLockManager($this->lockRepo, $config->lockTtlSeconds);
             $overlapHandler = new OverlapPolicyHandler($this->runRepo, $lockManager, $this->definitionRepo, $historyRepo);
-            $executor       = new RunExecutor($this->runRepo, $historyRepo);
+            $executor       = new RunExecutor($this->runRepo, $historyRepo, $this->definitionRepo);
             $retryScheduler = new RetryScheduler($this->runRepo, $historyRepo);
 
             $worker = new SchedulerWorker(
