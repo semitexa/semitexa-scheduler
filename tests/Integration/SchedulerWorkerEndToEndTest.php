@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Semitexa\Scheduler\Tests\Integration;
 
+use Semitexa\Scheduler\Domain\Contract\ScheduleDefinitionRepositoryInterface;
 use Semitexa\Scheduler\Domain\Model\ScheduleDefinition;
 use PHPUnit\Framework\Attributes\Test;
 use PHPUnit\Framework\TestCase;
@@ -536,6 +537,32 @@ final class SchedulerWorkerEndToEndTest extends TestCase
         }
     }
 
+    /**
+     * The schedule cannot be read: the run keeps its class and fails through
+     * the normal path, with an attempt counted and the lease released, not
+     * held until it expires (review, scheduler#41).
+     */
+    #[Test]
+    public function a_schedule_that_cannot_be_read_fails_the_moved_run_through_the_normal_path(): void
+    {
+        $runId = $this->dispatch();
+        $this->rename($runId, 'Semitexa\\Gone\\MovedAwayJob', $this->pool . '.unreadable');
+
+        [$worker] = $this->worker(definitions: new class implements ScheduleDefinitionRepositoryInterface {
+            public function findByKey(string $scheduleKey): ?ScheduleDefinition { throw new \RuntimeException('definitions down'); }
+            public function findAllEnabled(): array { return []; }
+            public function save(ScheduleDefinition $entity): void {}
+            public function advancePlanningCursor(string $scheduleKey, \DateTimeImmutable $cursor): void {}
+        });
+        $worker->run();
+
+        $row = $this->row($runId);
+        self::assertSame('failed', $row['status'], $this->log());
+        self::assertSame(1, (int) $row['attempt_count'], 'the attempt is counted');
+        self::assertNull($row['lease_owner'], 'the lease is released, not left to expire');
+        self::assertStringContainsString('could not be read, so it runs Semitexa\\Gone\\MovedAwayJob as planned: definitions down', $this->log());
+    }
+
     /** A delayed run has no schedule to follow: a class that is gone still fails it. */
     #[Test]
     public function a_delayed_run_whose_class_is_gone_still_fails(): void
@@ -574,6 +601,7 @@ final class SchedulerWorkerEndToEndTest extends TestCase
         ?ScheduledRunRepositoryInterface $runs = null,
         ?SchedulerRunHistoryRepository $finalHistory = null,
         ?SchedulerLockRepositoryInterface $lockRepository = null,
+        ?ScheduleDefinitionRepositoryInterface $definitions = null,
     ): array
     {
         $loop = new DrainingRunRepository($runs ?? $this->runs, $this->orm->getAdapter(), $this->pool);
@@ -586,7 +614,7 @@ final class SchedulerWorkerEndToEndTest extends TestCase
             lockManager: $locks,
             runRepository: $loop,
             overlapHandler: new OverlapPolicyHandler($loop, $locks, $this->definitions, $this->history),
-            executor: new RunExecutor($loop, $this->history, $this->definitions),
+            executor: new RunExecutor($loop, $this->history, $definitions ?? $this->definitions),
             retryScheduler: new RetryScheduler($loop, $this->history),
             historyRepository: $finalHistory ?? $this->history,
             config: $config,

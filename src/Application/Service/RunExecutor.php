@@ -144,7 +144,17 @@ final class RunExecutor
         if ($this->definitionRepository === null || $key === null || $key === '' || class_exists($class)) {
             return;
         }
-        $current = $this->definitionRepository->findByKey($key)?->getJobClass();
+        // Runs before the attempt is counted and outside execute()'s try: a
+        // lookup that throws here bypassed the failure path, kept the lease,
+        // and counted no attempt (review, scheduler#41). The run keeps its
+        // class instead, so the container fails it inside the try below.
+        try {
+            $current = $this->definitionRepository->findByKey($key)?->getJobClass();
+        } catch (\Throwable $e) {
+            $output?->writeln("<comment>Run '{$run->getId()}': the schedule '{$key}' could not be read, so it runs {$class} as planned: " . self::validUtf8($e->getMessage()) . '</comment>');
+
+            return;
+        }
         if ($current === null || $current === $class || !class_exists($current)) {
             return;
         }
