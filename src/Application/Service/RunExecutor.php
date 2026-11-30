@@ -8,6 +8,7 @@ use Semitexa\Scheduler\Domain\Model\RunExecutionResult;
 
 use Semitexa\Core\Container\ContainerFactory;
 use Semitexa\Scheduler\Application\Db\MySQL\Repository\SchedulerRunHistoryRepository;
+use Semitexa\Scheduler\Domain\Contract\ScheduleDefinitionRepositoryInterface;
 use Semitexa\Scheduler\Domain\Contract\ScheduledJobInterface;
 use Semitexa\Scheduler\Domain\Contract\ScheduledRunRepositoryInterface;
 use Semitexa\Scheduler\Domain\Model\ScheduledRun;
@@ -22,6 +23,9 @@ final class RunExecutor
     public function __construct(
         private readonly ScheduledRunRepositoryInterface $runRepository,
         private readonly SchedulerRunHistoryRepository $historyRepository,
+        // Optional so a caller that builds the executor by hand keeps working;
+        // without it a run whose job moved fails as it always did.
+        private readonly ?ScheduleDefinitionRepositoryInterface $definitionRepository = null,
     ) {}
 
     public function execute(
@@ -30,6 +34,8 @@ final class RunExecutor
         LeaseHeartbeat $heartbeat,
         ?OutputInterface $output = null,
     ): RunExecutionResult {
+        $this->followMovedJob($run, $output);
+
         // Mark as running and increment attempt count
         $run->setStatus(RunStatus::Running->value);
         $run->setStartedAt(new \DateTimeImmutable());
@@ -118,6 +124,32 @@ final class RunExecutor
                 CoroutineContextStore::swapFallback($previousContext);
             }
         }
+    }
+
+    /**
+     * A recurring run follows its schedule to a job class that moved.
+     *
+     * The run carries the class its schedule named when it was planned. A job
+     * moved since then (to Application/Job/, say) has its schedule row
+     * rewritten by key on the next sync, but the run still names a class that
+     * no longer exists, and that run failed once. Such a run takes the class
+     * the schedule now names, and is saved with it, so its row and history name
+     * what actually ran. A delayed run has no schedule to follow and keeps its
+     * class. So does a run whose class still exists: nothing moved.
+     */
+    private function followMovedJob(ScheduledRun $run, ?OutputInterface $output): void
+    {
+        $class = $run->getJobClass();
+        $key = $run->getScheduleKey();
+        if ($this->definitionRepository === null || $key === null || $key === '' || class_exists($class)) {
+            return;
+        }
+        $current = $this->definitionRepository->findByKey($key)?->getJobClass();
+        if ($current === null || $current === $class || !class_exists($current)) {
+            return;
+        }
+        $run->setJobClass($current);
+        $output?->writeln("<comment>Run '{$run->getId()}' named {$class}, which no longer exists; its schedule '{$key}' now runs {$current}.</comment>");
     }
 
     /**

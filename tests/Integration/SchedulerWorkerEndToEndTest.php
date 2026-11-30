@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Semitexa\Scheduler\Tests\Integration;
 
+use Semitexa\Scheduler\Domain\Model\ScheduleDefinition;
 use PHPUnit\Framework\Attributes\Test;
 use PHPUnit\Framework\TestCase;
 use Semitexa\Core\Container\ContainerFactory;
@@ -505,6 +506,68 @@ final class SchedulerWorkerEndToEndTest extends TestCase
     }
 
     /**
+     * A scheduled job moved (Application/Job/): the sync rewrote its schedule
+     * row by key, but a run planned before still named the old class, and it
+     * failed once. It now runs the class its schedule names.
+     */
+    #[Test]
+    public function a_recurring_run_whose_job_moved_runs_the_class_its_schedule_now_names(): void
+    {
+        $key = $this->pool . '.moved';
+        $definition = new ScheduleDefinition();
+        $definition->setScheduleKey($key);
+        $definition->setJobClass(SchedulerEndToEndJob::class);
+        $definition->setCronExpression('0 3 * * *');
+        $definition->setPool($this->pool);
+        $this->definitions->save($definition);
+        try {
+            $runId = $this->dispatch();
+            $this->rename($runId, 'Semitexa\\Gone\\MovedAwayJob', $key);
+
+            [$worker] = $this->worker();
+            $worker->run();
+
+            self::assertCount(1, SchedulerEndToEndJob::$calls, 'the job its schedule names ran: ' . $this->log());
+            self::assertSame('succeeded', $this->row($runId)['status']);
+            self::assertSame(SchedulerEndToEndJob::class, $this->jobClassOf($runId), 'the row names what ran');
+            self::assertStringContainsString("its schedule '{$key}' now runs " . SchedulerEndToEndJob::class, $this->log());
+        } finally {
+            $this->orm->getAdapter()->execute('DELETE FROM scheduler_schedule_definitions WHERE schedule_key = :k', ['k' => $key]);
+        }
+    }
+
+    /** A delayed run has no schedule to follow: a class that is gone still fails it. */
+    #[Test]
+    public function a_delayed_run_whose_class_is_gone_still_fails(): void
+    {
+        $runId = $this->dispatch();
+        $this->rename($runId, 'Semitexa\\Gone\\MovedAwayJob', null);
+
+        [$worker] = $this->worker();
+        $worker->run();
+
+        self::assertSame([], SchedulerEndToEndJob::$calls);
+        self::assertSame('failed', $this->row($runId)['status']);
+        self::assertSame('Semitexa\\Gone\\MovedAwayJob', $this->jobClassOf($runId));
+    }
+
+    private function rename(string $runId, string $class, ?string $scheduleKey): void
+    {
+        $this->orm->getAdapter()->execute(
+            'UPDATE scheduler_runs SET job_class = :c, schedule_key = :k WHERE id = :id',
+            ['c' => $class, 'k' => $scheduleKey, 'id' => Uuid7::toBytes($runId)],
+        );
+    }
+
+    private function jobClassOf(string $runId): string
+    {
+        return (string) $this->orm->getAdapter()->execute(
+            'SELECT job_class FROM scheduler_runs WHERE id = :id',
+            ['id' => Uuid7::toBytes($runId)],
+        )->rows[0]['job_class'];
+    }
+
+    /**
      * @return array{SchedulerWorker, DrainingRunRepository}
      */
     private function worker(
@@ -523,7 +586,7 @@ final class SchedulerWorkerEndToEndTest extends TestCase
             lockManager: $locks,
             runRepository: $loop,
             overlapHandler: new OverlapPolicyHandler($loop, $locks, $this->definitions, $this->history),
-            executor: new RunExecutor($loop, $this->history),
+            executor: new RunExecutor($loop, $this->history, $this->definitions),
             retryScheduler: new RetryScheduler($loop, $this->history),
             historyRepository: $finalHistory ?? $this->history,
             config: $config,
