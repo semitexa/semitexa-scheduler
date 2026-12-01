@@ -584,7 +584,6 @@ final class SchedulerWorkerEndToEndTest extends TestCase
         $this->definitions->save($definition);
         // Process-global: the container's store and the job's counter go back as they were (review, scheduler#42).
         $store = self::store();
-        $hadJob = array_key_exists(SchedulerEndToEndKeyedJob::class, $store->readonly);
         $jobBefore = $store->readonly[SchedulerEndToEndKeyedJob::class] ?? null;
         $callsBefore = SchedulerEndToEndKeyedJob::$calls;
         $store->readonly[SchedulerEndToEndKeyedJob::class] = new SchedulerEndToEndKeyedJob();
@@ -605,7 +604,8 @@ final class SchedulerWorkerEndToEndTest extends TestCase
             self::assertSame('succeeded', $this->row($runId)['status']);
             self::assertSame(SchedulerEndToEndKeyedJob::class, $this->jobClassOf($runId));
         } finally {
-            if ($hadJob) {
+            // The store holds only objects: an entry that was there is not null (review, scheduler#42).
+            if ($jobBefore !== null) {
                 $store->readonly[SchedulerEndToEndKeyedJob::class] = $jobBefore;
             } else {
                 unset($store->readonly[SchedulerEndToEndKeyedJob::class]);
