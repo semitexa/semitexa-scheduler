@@ -179,6 +179,35 @@ final class ScheduleDefinitionRegistry
         return $this->keys(buildableOnly: true);
     }
 
+    /**
+     * The class that declares this schedule key now, if the container can build it.
+     *
+     * A run planned before its job moved names a class that is gone. Until the
+     * next scheduler:plan syncs, the schedule row names that class too, so a
+     * worker that claims the run first finds the new class only here.
+     */
+    public function declaringClass(string $key): ?string
+    {
+        foreach ($this->classDiscovery()->findClassesWithAttribute(AsScheduledJob::class) as $class) {
+            $reflection = new \ReflectionClass($class);
+            if ($reflection->getAttributes(AsService::class) === []) {
+                continue;
+            }
+            foreach ($reflection->getAttributes(AsScheduledJob::class) as $attribute) {
+                try {
+                    $arguments = $attribute->getArguments();
+                } catch (\Error) {
+                    continue;
+                }
+                if (($arguments['key'] ?? $arguments[0] ?? null) === $key) {
+                    return $class;
+                }
+            }
+        }
+
+        return null;
+    }
+
     /** @return list<string>|null */
     private function keys(bool $buildableOnly): ?array
     {

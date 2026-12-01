@@ -161,6 +161,20 @@ final class ScheduleDefinitionRegistrySyncTest extends TestCase
         self::assertNull($none->plannableKeys());
     }
 
+    /** A run planned before its job moved finds the class that declares its key now, if the container can build it. */
+    #[Test]
+    public function the_class_declaring_a_key_is_found_only_when_it_is_a_service(): void
+    {
+        $registry = $this->registry([SyncFixturePlainJob::class, SyncFixtureServiceJob::class], new SyncFixtureRepository());
+
+        self::assertSame(SyncFixtureServiceJob::class, $registry->declaringClass('fixture.service'));
+        self::assertNull($registry->declaringClass('fixture.nowhere'));
+        self::assertNull(
+            $registry->declaringClass('fixture.plain'),
+            'a job that is not a service cannot be built, so it is not offered',
+        );
+    }
+
     /** @param list<class-string> $classes */
     private function registry(array $classes, SyncFixtureRepository $repository): ScheduleDefinitionRegistry
     {
