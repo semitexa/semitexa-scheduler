@@ -582,7 +582,12 @@ final class SchedulerWorkerEndToEndTest extends TestCase
         $definition->setCronExpression('0 3 * * *');
         $definition->setPool($this->pool);
         $this->definitions->save($definition);
-        self::store()->readonly[SchedulerEndToEndKeyedJob::class] = new SchedulerEndToEndKeyedJob();
+        // Process-global: the container's store and the job's counter go back as they were (review, scheduler#42).
+        $store = self::store();
+        $hadJob = array_key_exists(SchedulerEndToEndKeyedJob::class, $store->readonly);
+        $jobBefore = $store->readonly[SchedulerEndToEndKeyedJob::class] ?? null;
+        $callsBefore = SchedulerEndToEndKeyedJob::$calls;
+        $store->readonly[SchedulerEndToEndKeyedJob::class] = new SchedulerEndToEndKeyedJob();
         SchedulerEndToEndKeyedJob::$calls = 0;
         try {
             $runId = $this->dispatch();
@@ -600,7 +605,12 @@ final class SchedulerWorkerEndToEndTest extends TestCase
             self::assertSame('succeeded', $this->row($runId)['status']);
             self::assertSame(SchedulerEndToEndKeyedJob::class, $this->jobClassOf($runId));
         } finally {
-            unset(self::store()->readonly[SchedulerEndToEndKeyedJob::class]);
+            if ($hadJob) {
+                $store->readonly[SchedulerEndToEndKeyedJob::class] = $jobBefore;
+            } else {
+                unset($store->readonly[SchedulerEndToEndKeyedJob::class]);
+            }
+            SchedulerEndToEndKeyedJob::$calls = $callsBefore;
             $this->orm->getAdapter()->execute('DELETE FROM scheduler_schedule_definitions WHERE schedule_key = :k', ['k' => $key]);
         }
     }
