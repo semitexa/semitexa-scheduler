@@ -26,6 +26,9 @@ final class RunExecutor
         // Optional so a caller that builds the executor by hand keeps working;
         // without it a run whose job moved fails as it always did.
         private readonly ?ScheduleDefinitionRepositoryInterface $definitionRepository = null,
+        // Before the first sync after a deploy the schedule row still names the
+        // moved class; the registry knows which class declares the key now.
+        private readonly ?ScheduleDefinitionRegistry $registry = null,
     ) {}
 
     public function execute(
@@ -141,7 +144,7 @@ final class RunExecutor
     {
         $class = $run->getJobClass();
         $key = $run->getScheduleKey();
-        if ($this->definitionRepository === null || $key === null || $key === '' || class_exists($class)) {
+        if (($this->definitionRepository === null && $this->registry === null) || $key === null || $key === '' || class_exists($class)) {
             return;
         }
         // Runs before the attempt is counted and outside execute()'s try: a
@@ -149,7 +152,10 @@ final class RunExecutor
         // and counted no attempt (review, scheduler#41). The run keeps its
         // class instead, so the container fails it inside the try below.
         try {
-            $current = $this->definitionRepository->findByKey($key)?->getJobClass();
+            $current = $this->definitionRepository?->findByKey($key)?->getJobClass();
+            if ($current === null || !class_exists($current)) {
+                $current = $this->registry?->declaringClass($key);
+            }
         } catch (\Throwable $e) {
             $output?->writeln("<comment>Run '{$run->getId()}': the schedule '{$key}' could not be read, so it runs {$class} as planned: " . self::validUtf8($e->getMessage()) . '</comment>');
 

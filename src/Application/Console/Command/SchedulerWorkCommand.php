@@ -12,6 +12,7 @@ use Semitexa\Orm\OrmManager;
 use Semitexa\Scheduler\Application\Db\MySQL\Repository\SchedulerRunHistoryRepository;
 use Semitexa\Scheduler\Application\Service\OverlapPolicyHandler;
 use Semitexa\Scheduler\Application\Service\RetryScheduler;
+use Semitexa\Scheduler\Application\Service\ScheduleDefinitionRegistry;
 use Semitexa\Scheduler\Application\Service\RunExecutor;
 use Semitexa\Scheduler\Application\Service\RunLeaseManager;
 use Semitexa\Scheduler\Application\Service\SchedulerLockManager;
@@ -38,6 +39,9 @@ final class SchedulerWorkCommand extends Command
 
     #[InjectAsReadonly]
     protected ScheduleDefinitionRepositoryInterface $definitionRepo;
+
+    #[InjectAsReadonly]
+    protected ScheduleDefinitionRegistry $registry;
 
     #[InjectAsReadonly]
     protected EventDispatcherInterface $events;
@@ -76,7 +80,7 @@ final class SchedulerWorkCommand extends Command
             $leaseManager   = new RunLeaseManager($this->runRepo, $config->leaseTtlSeconds);
             $lockManager    = new SchedulerLockManager($this->lockRepo, $config->lockTtlSeconds);
             $overlapHandler = new OverlapPolicyHandler($this->runRepo, $lockManager, $this->definitionRepo, $historyRepo);
-            $executor       = new RunExecutor($this->runRepo, $historyRepo, $this->definitionRepo);
+            $executor       = new RunExecutor($this->runRepo, $historyRepo, $this->definitionRepo, $this->registry);
             $retryScheduler = new RetryScheduler($this->runRepo, $historyRepo);
 
             $worker = new SchedulerWorker(

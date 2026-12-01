@@ -4,6 +4,10 @@ declare(strict_types=1);
 
 namespace Semitexa\Scheduler\Tests\Integration;
 
+use Semitexa\Core\Discovery\ClassDiscovery;
+use Semitexa\Core\Attribute\AsService;
+use Semitexa\Scheduler\Attribute\AsScheduledJob;
+use Semitexa\Scheduler\Application\Service\ScheduleDefinitionRegistry;
 use Semitexa\Scheduler\Domain\Contract\ScheduleDefinitionRepositoryInterface;
 use Semitexa\Scheduler\Domain\Model\ScheduleDefinition;
 use PHPUnit\Framework\Attributes\Test;
@@ -563,6 +567,44 @@ final class SchedulerWorkerEndToEndTest extends TestCase
         self::assertStringContainsString('could not be read, so it runs Semitexa\\Gone\\MovedAwayJob as planned: definitions down', $this->log());
     }
 
+    /**
+     * Right after a deploy, before scheduler:plan syncs, the schedule row still
+     * names the moved class, which is gone too. A worker that claims the run
+     * then finds the class that declares the key now (review, demo#106).
+     */
+    #[Test]
+    public function a_run_claimed_before_the_sync_runs_the_class_that_declares_its_key_now(): void
+    {
+        $key = SchedulerEndToEndKeyedJob::KEY;
+        $definition = new ScheduleDefinition();
+        $definition->setScheduleKey($key);
+        $definition->setJobClass('Semitexa\\Gone\\MovedAwayJob');
+        $definition->setCronExpression('0 3 * * *');
+        $definition->setPool($this->pool);
+        $this->definitions->save($definition);
+        self::store()->readonly[SchedulerEndToEndKeyedJob::class] = new SchedulerEndToEndKeyedJob();
+        SchedulerEndToEndKeyedJob::$calls = 0;
+        try {
+            $runId = $this->dispatch();
+            $this->rename($runId, 'Semitexa\\Gone\\MovedAwayJob', $key);
+
+            $discovery = (new \ReflectionClass(EndToEndKeyedDiscovery::class))->newInstanceWithoutConstructor();
+            $registry = new ScheduleDefinitionRegistry();
+            (new \ReflectionProperty($registry, 'repository'))->setValue($registry, $this->definitions);
+            (new \ReflectionProperty($registry, 'classDiscovery'))->setValue($registry, $discovery);
+
+            [$worker] = $this->worker(registry: $registry);
+            $worker->run();
+
+            self::assertSame(1, SchedulerEndToEndKeyedJob::$calls, 'the class that declares the key ran: ' . $this->log());
+            self::assertSame('succeeded', $this->row($runId)['status']);
+            self::assertSame(SchedulerEndToEndKeyedJob::class, $this->jobClassOf($runId));
+        } finally {
+            unset(self::store()->readonly[SchedulerEndToEndKeyedJob::class]);
+            $this->orm->getAdapter()->execute('DELETE FROM scheduler_schedule_definitions WHERE schedule_key = :k', ['k' => $key]);
+        }
+    }
+
     /** A delayed run has no schedule to follow: a class that is gone still fails it. */
     #[Test]
     public function a_delayed_run_whose_class_is_gone_still_fails(): void
@@ -602,6 +644,7 @@ final class SchedulerWorkerEndToEndTest extends TestCase
         ?SchedulerRunHistoryRepository $finalHistory = null,
         ?SchedulerLockRepositoryInterface $lockRepository = null,
         ?ScheduleDefinitionRepositoryInterface $definitions = null,
+        ?ScheduleDefinitionRegistry $registry = null,
     ): array
     {
         $loop = new DrainingRunRepository($runs ?? $this->runs, $this->orm->getAdapter(), $this->pool);
@@ -614,7 +657,7 @@ final class SchedulerWorkerEndToEndTest extends TestCase
             lockManager: $locks,
             runRepository: $loop,
             overlapHandler: new OverlapPolicyHandler($loop, $locks, $this->definitions, $this->history),
-            executor: new RunExecutor($loop, $this->history, $definitions ?? $this->definitions),
+            executor: new RunExecutor($loop, $this->history, $definitions ?? $this->definitions, $registry),
             retryScheduler: new RetryScheduler($loop, $this->history),
             historyRepository: $finalHistory ?? $this->history,
             config: $config,
@@ -1050,5 +1093,28 @@ final class ReleaseRefusedLockRepository implements SchedulerLockRepositoryInter
     public function deleteExpired(\DateTimeImmutable $now): int
     {
         return $this->inner->deleteExpired($now);
+    }
+}
+
+/** A job that declares a schedule key, as a moved job does after the deploy. */
+#[AsService]
+#[AsScheduledJob(key: SchedulerEndToEndKeyedJob::KEY, cronExpression: '0 3 * * *')]
+final class SchedulerEndToEndKeyedJob implements ScheduledJobInterface
+{
+    public const KEY = 'e2e.moved_before_sync';
+
+    public static int $calls = 0;
+
+    public function handle(ScheduledJobContext $context): void
+    {
+        self::$calls++;
+    }
+}
+
+final class EndToEndKeyedDiscovery extends ClassDiscovery
+{
+    public function findClassesWithAttribute(string $attributeClass): array
+    {
+        return [SchedulerEndToEndKeyedJob::class];
     }
 }

@@ -13,6 +13,7 @@ use Semitexa\Scheduler\Domain\Contract\ScheduledRunRepositoryInterface;
 use Semitexa\Scheduler\Domain\Contract\SchedulerLockRepositoryInterface;
 use Semitexa\Scheduler\Application\Service\OverlapPolicyHandler;
 use Semitexa\Scheduler\Application\Service\RetryScheduler;
+use Semitexa\Scheduler\Application\Service\ScheduleDefinitionRegistry;
 use Semitexa\Scheduler\Application\Service\RunExecutor;
 use Semitexa\Scheduler\Application\Service\RunLeaseManager;
 use Semitexa\Scheduler\Application\Service\SchedulerLockManager;
@@ -37,6 +38,9 @@ final class SchedulerRunNowCommand extends Command
 {
     #[InjectAsReadonly]
     protected ScheduleDefinitionRepositoryInterface $definitionRepo;
+
+    #[InjectAsReadonly]
+    protected ScheduleDefinitionRegistry $registry;
 
     #[InjectAsReadonly]
     protected ScheduledRunRepositoryInterface $runRepo;
@@ -191,7 +195,7 @@ final class SchedulerRunNowCommand extends Command
             lockManager:       $lockManager,
             runRepository:     $this->runRepo,
             overlapHandler:    new OverlapPolicyHandler($this->runRepo, $lockManager, $this->definitionRepo, $historyRepo),
-            executor:          new RunExecutor($this->runRepo, $historyRepo, $this->definitionRepo),
+            executor:          new RunExecutor($this->runRepo, $historyRepo, $this->definitionRepo, $this->registry),
             retryScheduler:    new RetryScheduler($this->runRepo, $historyRepo),
             historyRepository: $historyRepo,
             config:            $config,
