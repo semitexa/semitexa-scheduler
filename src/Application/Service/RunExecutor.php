@@ -94,7 +94,8 @@ final class RunExecutor
             // and a run already planned is refused here (CodeRabbit,
             // scheduler#43). The schedule row stays as it is.
             $key = $run->getScheduleKey();
-            $sharedBy = $key !== null && $key !== '' ? ($this->registry?->duplicateKeys()[$key] ?? null) : null;
+            // An empty key is a key too: two classes can both declare ''.
+            $sharedBy = $key !== null ? ($this->registry?->duplicateKeys()[$key] ?? null) : null;
             if ($sharedBy !== null) {
                 throw new \LogicException(sprintf(
                     "Schedule key '%s' is declared by more than one #[AsScheduledJob] (%s); no run under it until one is renamed.",
