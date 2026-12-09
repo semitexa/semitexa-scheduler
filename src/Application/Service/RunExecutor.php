@@ -89,6 +89,20 @@ final class RunExecutor
                 renewLease: $heartbeat->tick(...),
             );
 
+            // A run planned before a second class took its key would still run
+            // the class its row names; the planner no longer plans such a key,
+            // and a run already planned is refused here (CodeRabbit,
+            // scheduler#43). The schedule row stays as it is.
+            $key = $run->getScheduleKey();
+            $sharedBy = $key !== null && $key !== '' ? ($this->registry?->duplicateKeys()[$key] ?? null) : null;
+            if ($sharedBy !== null) {
+                throw new \LogicException(sprintf(
+                    "Schedule key '%s' is declared by more than one #[AsScheduledJob] (%s); no run under it until one is renamed.",
+                    $key,
+                    implode(', ', $sharedBy),
+                ));
+            }
+
             // Dynamic dispatch: the job class name lives in a DB row, so
             // attribute injection cannot express it — resolving it IS the
             // container's job. This exact class is blessed in

@@ -615,6 +615,53 @@ final class SchedulerWorkerEndToEndTest extends TestCase
         }
     }
 
+    /**
+     * A run planned before a second class took its key: its class exists, but
+     * the key is shared now, so the worker refuses it and leaves the schedule
+     * row as it was (CodeRabbit, scheduler#43).
+     */
+    #[Test]
+    public function a_run_already_planned_under_a_key_two_classes_declare_is_refused(): void
+    {
+        $key = SchedulerEndToEndKeyedJob::KEY;
+        $definition = new ScheduleDefinition();
+        $definition->setScheduleKey($key);
+        $definition->setJobClass(SchedulerEndToEndKeyedJob::class);
+        $definition->setCronExpression('0 3 * * *');
+        $definition->setPool($this->pool);
+        $this->definitions->save($definition);
+        $store = self::store();
+        $jobBefore = $store->readonly[SchedulerEndToEndKeyedJob::class] ?? null;
+        $callsBefore = SchedulerEndToEndKeyedJob::$calls;
+        $store->readonly[SchedulerEndToEndKeyedJob::class] = new SchedulerEndToEndKeyedJob();
+        SchedulerEndToEndKeyedJob::$calls = 0;
+        try {
+            $runId = $this->dispatch();
+            $this->rename($runId, SchedulerEndToEndKeyedJob::class, $key);
+
+            $discovery = (new \ReflectionClass(EndToEndSharedKeyDiscovery::class))->newInstanceWithoutConstructor();
+            $registry = new ScheduleDefinitionRegistry();
+            (new \ReflectionProperty($registry, 'repository'))->setValue($registry, $this->definitions);
+            (new \ReflectionProperty($registry, 'classDiscovery'))->setValue($registry, $discovery);
+
+            [$worker] = $this->worker(registry: $registry);
+            $worker->run();
+
+            self::assertSame(0, SchedulerEndToEndKeyedJob::$calls, 'nothing ran under the shared key: ' . $this->log());
+            self::assertSame('failed', $this->row($runId)['status']);
+            self::assertStringContainsString("Schedule key '{$key}' is declared by more than one", $this->log());
+            self::assertSame(SchedulerEndToEndKeyedJob::class, $this->definitions->findByKey($key)?->getJobClass(), 'the schedule row is left as it was');
+        } finally {
+            if ($jobBefore !== null) {
+                $store->readonly[SchedulerEndToEndKeyedJob::class] = $jobBefore;
+            } else {
+                unset($store->readonly[SchedulerEndToEndKeyedJob::class]);
+            }
+            SchedulerEndToEndKeyedJob::$calls = $callsBefore;
+            $this->orm->getAdapter()->execute('DELETE FROM scheduler_schedule_definitions WHERE schedule_key = :k', ['k' => $key]);
+        }
+    }
+
     /** A delayed run has no schedule to follow: a class that is gone still fails it. */
     #[Test]
     public function a_delayed_run_whose_class_is_gone_still_fails(): void
@@ -1118,6 +1165,24 @@ final class SchedulerEndToEndKeyedJob implements ScheduledJobInterface
     public function handle(ScheduledJobContext $context): void
     {
         self::$calls++;
+    }
+}
+
+/** Takes SchedulerEndToEndKeyedJob's key: a second declaration of it. */
+#[AsService]
+#[AsScheduledJob(key: SchedulerEndToEndKeyedJob::KEY, cronExpression: '0 4 * * *')]
+final class SchedulerEndToEndKeyedTwinJob implements ScheduledJobInterface
+{
+    public function handle(ScheduledJobContext $context): void
+    {
+    }
+}
+
+final class EndToEndSharedKeyDiscovery extends ClassDiscovery
+{
+    public function findClassesWithAttribute(string $attributeClass): array
+    {
+        return [SchedulerEndToEndKeyedJob::class, SchedulerEndToEndKeyedTwinJob::class];
     }
 }
 
