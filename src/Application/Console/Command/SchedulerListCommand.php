@@ -73,6 +73,10 @@ final class SchedulerListCommand extends Command
                 ['Key', 'Cron', 'Next Due', 'Pool', 'Overlap', 'Misfire', 'Tenant Mode', 'Last Planned'],
                 $rows,
             );
+
+            foreach ($this->registry->duplicateKeys() as $key => $declaring) {
+                $io->warning(ScheduleDefinitionRegistry::duplicateMessage($key, $declaring));
+            }
         } catch (\Throwable $e) {
             $io->error('scheduler:list failed: ' . $e->getMessage());
             return Command::FAILURE;

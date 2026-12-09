@@ -175,6 +175,39 @@ final class ScheduleDefinitionRegistrySyncTest extends TestCase
         );
     }
 
+    /**
+     * Two classes on one key were both upserted onto one row: the last one won
+     * and the other job never ran (tk-scheduler-duplicate-key-replaces-a-job).
+     */
+    #[Test]
+    public function a_key_two_classes_declare_is_reported_and_its_row_left_as_it_was(): void
+    {
+        $repository = new SyncFixtureRepository();
+        $stored = new ScheduleDefinition();
+        $stored->setId('stored-row');
+        $stored->setScheduleKey('fixture.shared');
+        $stored->setJobClass(SyncFixtureSharedKeyJob::class);
+        $stored->setCronExpression('0 3 * * *');
+        $stored->setEnabled(true);
+        $repository->saved['fixture.shared'] = $stored;
+
+        $registry = $this->registry([SyncFixtureSharedKeyJob::class, SyncFixtureServiceJob::class, SyncFixtureSharedKeyOtherJob::class], $repository);
+        $problems = $registry->sync();
+
+        self::assertSame([
+            "Schedule key 'fixture.shared' is declared by " . SyncFixtureSharedKeyJob::class . ' and ' . SyncFixtureSharedKeyOtherJob::class
+                . ': none of them is synced, and a stored schedule under it is left as it was. Give each scheduled job its own key.',
+        ], $problems);
+        self::assertSame(SyncFixtureSharedKeyJob::class, $repository->saved['fixture.shared']->getJobClass());
+        self::assertSame('0 3 * * *', $repository->saved['fixture.shared']->getCronExpression());
+        self::assertSame(['fixture.shared', 'fixture.service'], array_keys($repository->saved), 'the other jobs still sync');
+        self::assertSame(
+            ['fixture.shared' => [SyncFixtureSharedKeyJob::class, SyncFixtureSharedKeyOtherJob::class]],
+            $registry->duplicateKeys(),
+        );
+        self::assertNull($registry->declaringClass('fixture.shared'), 'no one class to run under a shared key');
+    }
+
     /** @param list<class-string> $classes */
     private function registry(array $classes, SyncFixtureRepository $repository): ScheduleDefinitionRegistry
     {
@@ -253,6 +286,24 @@ final class SyncFixtureServiceJob implements ScheduledJobInterface
     }
 }
 
+#[AsService]
+#[AsScheduledJob(key: 'fixture.shared', cronExpression: '*/5 * * * *')]
+final class SyncFixtureSharedKeyJob implements ScheduledJobInterface
+{
+    public function handle(ScheduledJobContext $context): void
+    {
+    }
+}
+
+#[AsService]
+#[AsScheduledJob(key: 'fixture.shared', cronExpression: '*/10 * * * *')]
+final class SyncFixtureSharedKeyOtherJob implements ScheduledJobInterface
+{
+    public function handle(ScheduledJobContext $context): void
+    {
+    }
+}
+
 #[AsScheduledJob(key: 'fixture.plain', cronExpression: '*/5 * * * *')]
 final class SyncFixturePlainJob implements ScheduledJobInterface
 {
@@ -262,6 +313,7 @@ final class SyncFixturePlainJob implements ScheduledJobInterface
 }
 
 #[AsService]
+// @phpstan-ignore-next-line argument.missing, argument.unknown — the defect under test: a misspelled argument
 #[AsScheduledJob(key: 'fixture.malformed', cron: '*/5 * * * *')]
 final class SyncFixtureMalformedJob implements ScheduledJobInterface
 {
