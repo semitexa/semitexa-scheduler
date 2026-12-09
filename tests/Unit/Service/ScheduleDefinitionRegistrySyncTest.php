@@ -206,6 +206,22 @@ final class ScheduleDefinitionRegistrySyncTest extends TestCase
             $registry->duplicateKeys(),
         );
         self::assertNull($registry->declaringClass('fixture.shared'), 'no one class to run under a shared key');
+        // The stored row names a class that still exists: the planner must pass it over too.
+        self::assertSame(['fixture.service'], $registry->plannableKeys());
+        self::assertSame(['fixture.shared' => 'more than one #[AsScheduledJob] declares its key'], $registry->notPlanned([$stored]));
+    }
+
+    /** `key: 123` without strict types is '123' on the attribute: one key with a '123' elsewhere (CodeRabbit, scheduler#43). */
+    #[Test]
+    public function an_int_key_and_its_string_are_one_key(): void
+    {
+        $repository = new SyncFixtureRepository();
+
+        $problems = $this->registry([SyncFixtureIntKeyJob::class, SyncFixtureNumericKeyJob::class], $repository)->sync();
+
+        self::assertCount(1, $problems);
+        self::assertStringStartsWith("Schedule key '123' is declared by " . SyncFixtureIntKeyJob::class . ' and ' . SyncFixtureNumericKeyJob::class, $problems[0]);
+        self::assertSame([], $repository->saved);
     }
 
     /** A key like '123' is an int as an array index; formatting it threw a TypeError and scheduler:plan synced nothing. */
