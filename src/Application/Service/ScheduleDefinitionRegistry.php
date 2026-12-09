@@ -42,7 +42,8 @@ final class ScheduleDefinitionRegistry
         // written now: which of them the row should name is the author's call.
         $duplicates = $this->duplicateKeys();
         foreach ($duplicates as $key => $declaring) {
-            $problems[] = self::duplicateMessage($key, $declaring);
+            // A key like '123' is an int as an array index.
+            $problems[] = self::duplicateMessage((string) $key, $declaring);
         }
 
         /** @var list<class-string> $classes */
@@ -230,8 +231,9 @@ final class ScheduleDefinitionRegistry
     /**
      * Schedule keys declared by more than one class, each with the classes
      * that declare it. sync() writes none of them; scheduler:list shows them.
+     * A numeric key such as '123' comes back as an int index: cast it.
      *
-     * @return array<string, list<class-string>>
+     * @return array<array-key, list<class-string>>
      */
     public function duplicateKeys(): array
     {

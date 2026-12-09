@@ -40,6 +40,11 @@ final class SchedulerListCommand extends Command
 
             $definitions = $this->definitionRepo->findAllEnabled();
 
+            // Shown even with no row: on a new install a shared key leaves none.
+            foreach ($this->registry->duplicateKeys() as $key => $declaring) {
+                $io->warning(ScheduleDefinitionRegistry::duplicateMessage((string) $key, $declaring));
+            }
+
             if ($definitions === []) {
                 $io->note('No enabled schedule definitions found.');
                 return Command::SUCCESS;
@@ -74,9 +79,6 @@ final class SchedulerListCommand extends Command
                 $rows,
             );
 
-            foreach ($this->registry->duplicateKeys() as $key => $declaring) {
-                $io->warning(ScheduleDefinitionRegistry::duplicateMessage($key, $declaring));
-            }
         } catch (\Throwable $e) {
             $io->error('scheduler:list failed: ' . $e->getMessage());
             return Command::FAILURE;

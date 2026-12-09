@@ -208,6 +208,21 @@ final class ScheduleDefinitionRegistrySyncTest extends TestCase
         self::assertNull($registry->declaringClass('fixture.shared'), 'no one class to run under a shared key');
     }
 
+    /** A key like '123' is an int as an array index; formatting it threw a TypeError and scheduler:plan synced nothing. */
+    #[Test]
+    public function a_numeric_key_two_classes_declare_is_reported_too(): void
+    {
+        $repository = new SyncFixtureRepository();
+
+        $problems = $this->registry([SyncFixtureNumericKeyJob::class, SyncFixtureNumericKeyOtherJob::class, SyncFixtureServiceJob::class], $repository)->sync();
+
+        self::assertSame([
+            "Schedule key '123' is declared by " . SyncFixtureNumericKeyJob::class . ' and ' . SyncFixtureNumericKeyOtherJob::class
+                . ': none of them is synced, and a stored schedule under it is left as it was. Give each scheduled job its own key.',
+        ], $problems);
+        self::assertSame(['fixture.service'], array_keys($repository->saved));
+    }
+
     /** @param list<class-string> $classes */
     private function registry(array $classes, SyncFixtureRepository $repository): ScheduleDefinitionRegistry
     {
@@ -280,6 +295,24 @@ final class SyncFixtureRepository implements ScheduleDefinitionRepositoryInterfa
 #[AsService]
 #[AsScheduledJob(key: 'fixture.service', cronExpression: '*/5 * * * *')]
 final class SyncFixtureServiceJob implements ScheduledJobInterface
+{
+    public function handle(ScheduledJobContext $context): void
+    {
+    }
+}
+
+#[AsService]
+#[AsScheduledJob(key: '123', cronExpression: '*/5 * * * *')]
+final class SyncFixtureNumericKeyJob implements ScheduledJobInterface
+{
+    public function handle(ScheduledJobContext $context): void
+    {
+    }
+}
+
+#[AsService]
+#[AsScheduledJob(key: '123', cronExpression: '*/10 * * * *')]
+final class SyncFixtureNumericKeyOtherJob implements ScheduledJobInterface
 {
     public function handle(ScheduledJobContext $context): void
     {
