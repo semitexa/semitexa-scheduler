@@ -37,6 +37,15 @@ final class ScheduleDefinitionRegistry
     {
         $problems = [];
 
+        // Two classes on one key were both upserted onto one row, the last
+        // one won, and the other job never ran, with nothing said. Neither is
+        // written now: which of them the row should name is the author's call.
+        $duplicates = $this->duplicateKeys();
+        foreach ($duplicates as $key => $declaring) {
+            // A key like '123' is an int as an array index.
+            $problems[] = self::duplicateMessage((string) $key, $declaring);
+        }
+
         /** @var list<class-string> $classes */
         $classes = $this->classDiscovery()->findClassesWithAttribute(AsScheduledJob::class);
 
@@ -54,6 +63,9 @@ final class ScheduleDefinitionRegistry
                 $attr = $attrs[0]->newInstance();
             } catch (\Error $e) {
                 $problems[] = "Scheduled job '{$class}' has a malformed #[AsScheduledJob]: {$e->getMessage()}";
+                continue;
+            }
+            if (isset($duplicates[$attr->key])) {
                 continue;
             }
 
@@ -118,9 +130,12 @@ final class ScheduleDefinitionRegistry
     {
         $declaredKeys = $this->declaredKeys();
         $plannableKeys = $this->plannableKeys();
+        $duplicates = $this->duplicateKeys();
         $reasons = [];
         foreach ($definitions as $definition) {
-            $reason = self::reasonNotPlanned($definition, $declaredKeys, $plannableKeys);
+            $reason = isset($duplicates[$definition->getScheduleKey()])
+                ? 'more than one #[AsScheduledJob] declares its key'
+                : self::reasonNotPlanned($definition, $declaredKeys, $plannableKeys);
             if ($reason !== null) {
                 $reasons[$definition->getScheduleKey()] = $reason;
             }
@@ -184,11 +199,19 @@ final class ScheduleDefinitionRegistry
      *
      * A run planned before its job moved names a class that is gone. Until the
      * next scheduler:plan syncs, the schedule row names that class too, so a
-     * worker that claims the run first finds the new class only here.
+     * worker that claims the run first finds the new class only here. A key
+     * two classes declare has no answer: picking one would run a job the
+     * sync refused to schedule.
      */
     public function declaringClass(string $key): ?string
     {
-        foreach ($this->classDiscovery()->findClassesWithAttribute(AsScheduledJob::class) as $class) {
+        if (isset($this->duplicateKeys()[$key])) {
+            return null;
+        }
+
+        /** @var list<class-string> $classes */
+        $classes = $this->classDiscovery()->findClassesWithAttribute(AsScheduledJob::class);
+        foreach ($classes as $class) {
             $reflection = new \ReflectionClass($class);
             if ($reflection->getAttributes(AsService::class) === []) {
                 continue;
@@ -199,7 +222,7 @@ final class ScheduleDefinitionRegistry
                 } catch (\Error) {
                     continue;
                 }
-                if (($arguments['key'] ?? $arguments[0] ?? null) === $key) {
+                if (self::keyOf($arguments) === $key) {
                     return $class;
                 }
             }
@@ -208,9 +231,61 @@ final class ScheduleDefinitionRegistry
         return null;
     }
 
+    /**
+     * Schedule keys declared by more than one class, each with the classes
+     * that declare it. sync() writes none of them; scheduler:list shows them.
+     * A numeric key such as '123' comes back as an int index: cast it.
+     *
+     * @return array<array-key, list<class-string>>
+     */
+    public function duplicateKeys(): array
+    {
+        $declaring = [];
+        /** @var list<class-string> $classes */
+        $classes = $this->classDiscovery()->findClassesWithAttribute(AsScheduledJob::class);
+        foreach ($classes as $class) {
+            foreach ((new \ReflectionClass($class))->getAttributes(AsScheduledJob::class) as $attribute) {
+                try {
+                    $arguments = $attribute->getArguments();
+                } catch (\Error) {
+                    continue;
+                }
+                $key = self::keyOf($arguments);
+                if ($key !== null) {
+                    $declaring[$key][] = $class;
+                }
+            }
+        }
+
+        return array_filter($declaring, static fn (array $classes): bool => count($classes) > 1);
+    }
+
+    /** @param list<class-string> $declaring */
+    public static function duplicateMessage(string $key, array $declaring): string
+    {
+        return "Schedule key '{$key}' is declared by " . implode(' and ', $declaring)
+            . ': none of them is synced, and a stored schedule under it is left as it was. Give each scheduled job its own key.';
+    }
+
+    /**
+     * The schedule key an #[AsScheduledJob]'s raw arguments name, as the
+     * attribute itself stores it: `key: 123` in a file without strict types
+     * becomes '123' on the instance, so it is '123' here too, or a 123 and a
+     * '123' would not be seen as one key (CodeRabbit, scheduler#43).
+     *
+     * @param array<int|string, mixed> $arguments
+     */
+    private static function keyOf(array $arguments): ?string
+    {
+        $key = $arguments['key'] ?? $arguments[0] ?? null;
+
+        return is_string($key) || is_int($key) ? (string) $key : null;
+    }
+
     /** @return list<string>|null */
     private function keys(bool $buildableOnly): ?array
     {
+        /** @var list<class-string> $classes */
         $classes = $this->classDiscovery()->findClassesWithAttribute(AsScheduledJob::class);
         if ($classes === []) {
             return null;
@@ -231,11 +306,19 @@ final class ScheduleDefinitionRegistry
                 } catch (\Error) {
                     continue;
                 }
-                $key = $arguments['key'] ?? $arguments[0] ?? null;
-                if (is_string($key)) {
+                $key = self::keyOf($arguments);
+                if ($key !== null) {
                     $keys[] = $key;
                 }
             }
+        }
+
+        // A key two classes declare is not planned either: its stored row
+        // names one of them, and planning it ran that job while the sync
+        // refused to say which (CodeRabbit, scheduler#43).
+        if ($buildableOnly) {
+            $duplicates = $this->duplicateKeys();
+            $keys = array_values(array_filter($keys, static fn (string $key): bool => !isset($duplicates[$key])));
         }
 
         return $keys;

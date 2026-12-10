@@ -10,6 +10,7 @@ use Semitexa\Scheduler\Attribute\AsScheduledJob;
 use Semitexa\Scheduler\Application\Service\ScheduleDefinitionRegistry;
 use Semitexa\Scheduler\Domain\Contract\ScheduleDefinitionRepositoryInterface;
 use Semitexa\Scheduler\Domain\Model\ScheduleDefinition;
+use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\Attributes\Test;
 use PHPUnit\Framework\TestCase;
 use Semitexa\Core\Container\ContainerFactory;
@@ -615,6 +616,67 @@ final class SchedulerWorkerEndToEndTest extends TestCase
         }
     }
 
+    /**
+     * A run planned before a second class took its key: its class exists, but
+     * the key is shared now, so the worker refuses it and leaves the schedule
+     * row as it was (CodeRabbit, scheduler#43).
+     */
+    /** @return array<string, array{string, class-string<ScheduledJobInterface>, class-string<ClassDiscovery>}> */
+    public static function sharedKeys(): array
+    {
+        return [
+            'a named key' => [SchedulerEndToEndKeyedJob::KEY, SchedulerEndToEndKeyedJob::class, EndToEndSharedKeyDiscovery::class],
+            // AsScheduledJob takes key: '' too (CodeRabbit, scheduler#43).
+            'the empty key' => ['', SchedulerEndToEndEmptyKeyJob::class, EndToEndSharedEmptyKeyDiscovery::class],
+        ];
+    }
+
+    /**
+     * @param class-string<ScheduledJobInterface> $jobClass
+     * @param class-string<ClassDiscovery> $discoveryClass
+     */
+    #[Test]
+    #[DataProvider('sharedKeys')]
+    public function a_run_already_planned_under_a_key_two_classes_declare_is_refused(string $key, string $jobClass, string $discoveryClass): void
+    {
+        $definition = new ScheduleDefinition();
+        $definition->setScheduleKey($key);
+        $definition->setJobClass($jobClass);
+        $definition->setCronExpression('0 3 * * *');
+        $definition->setPool($this->pool);
+        $this->definitions->save($definition);
+        $store = self::store();
+        $jobBefore = $store->readonly[$jobClass] ?? null;
+        $callsBefore = SharedKeyCalls::$calls;
+        $store->readonly[$jobClass] = new $jobClass();
+        SharedKeyCalls::$calls = 0;
+        try {
+            $runId = $this->dispatch();
+            $this->rename($runId, $jobClass, $key);
+
+            $discovery = (new \ReflectionClass($discoveryClass))->newInstanceWithoutConstructor();
+            $registry = new ScheduleDefinitionRegistry();
+            (new \ReflectionProperty($registry, 'repository'))->setValue($registry, $this->definitions);
+            (new \ReflectionProperty($registry, 'classDiscovery'))->setValue($registry, $discovery);
+
+            [$worker] = $this->worker(registry: $registry);
+            $worker->run();
+
+            self::assertSame(0, SharedKeyCalls::$calls, 'nothing ran under the shared key: ' . $this->log());
+            self::assertSame('failed', $this->row($runId)['status']);
+            self::assertStringContainsString("Schedule key '{$key}' is declared by more than one", $this->log());
+            self::assertSame($jobClass, $this->definitions->findByKey($key)?->getJobClass(), 'the schedule row is left as it was');
+        } finally {
+            if ($jobBefore !== null) {
+                $store->readonly[$jobClass] = $jobBefore;
+            } else {
+                unset($store->readonly[$jobClass]);
+            }
+            SharedKeyCalls::$calls = $callsBefore;
+            $this->orm->getAdapter()->execute('DELETE FROM scheduler_schedule_definitions WHERE schedule_key = :k', ['k' => $key]);
+        }
+    }
+
     /** A delayed run has no schedule to follow: a class that is gone still fails it. */
     #[Test]
     public function a_delayed_run_whose_class_is_gone_still_fails(): void
@@ -1118,6 +1180,58 @@ final class SchedulerEndToEndKeyedJob implements ScheduledJobInterface
     public function handle(ScheduledJobContext $context): void
     {
         self::$calls++;
+        SharedKeyCalls::$calls++;
+    }
+}
+
+/** Counts every handle() of a job whose key is shared. */
+final class SharedKeyCalls
+{
+    public static int $calls = 0;
+}
+
+#[AsService]
+#[AsScheduledJob(key: '', cronExpression: '0 3 * * *')]
+final class SchedulerEndToEndEmptyKeyJob implements ScheduledJobInterface
+{
+    public function handle(ScheduledJobContext $context): void
+    {
+        SharedKeyCalls::$calls++;
+    }
+}
+
+#[AsService]
+#[AsScheduledJob(key: '', cronExpression: '0 4 * * *')]
+final class SchedulerEndToEndEmptyKeyTwinJob implements ScheduledJobInterface
+{
+    public function handle(ScheduledJobContext $context): void
+    {
+    }
+}
+
+final class EndToEndSharedEmptyKeyDiscovery extends ClassDiscovery
+{
+    public function findClassesWithAttribute(string $attributeClass): array
+    {
+        return [SchedulerEndToEndEmptyKeyJob::class, SchedulerEndToEndEmptyKeyTwinJob::class];
+    }
+}
+
+/** Takes SchedulerEndToEndKeyedJob's key: a second declaration of it. */
+#[AsService]
+#[AsScheduledJob(key: SchedulerEndToEndKeyedJob::KEY, cronExpression: '0 4 * * *')]
+final class SchedulerEndToEndKeyedTwinJob implements ScheduledJobInterface
+{
+    public function handle(ScheduledJobContext $context): void
+    {
+    }
+}
+
+final class EndToEndSharedKeyDiscovery extends ClassDiscovery
+{
+    public function findClassesWithAttribute(string $attributeClass): array
+    {
+        return [SchedulerEndToEndKeyedJob::class, SchedulerEndToEndKeyedTwinJob::class];
     }
 }
 
