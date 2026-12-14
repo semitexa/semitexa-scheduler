@@ -37,6 +37,7 @@ final class RunHistoryCreatedAtTest extends TestCase
         self::assertCount(1, $rows);
         self::assertSame('claimed', $rows[0]['event_type']);
         self::assertIsString($rows[0]['created_at'], 'the time is written');
+        self::assertNotSame('', $rows[0]['created_at'], "'' would parse as now");
         self::assertEqualsWithDelta($before, (new \DateTimeImmutable($rows[0]['created_at']))->getTimestamp(), 5);
         $orm->shutdown();
     }
