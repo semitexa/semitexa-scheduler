@@ -37,6 +37,9 @@ final class SchedulerRunHistoryRepository
             workerId: $workerId,
             message: $message,
             context: $context,
+            // Both indexes of the table lead with this column's partner and end
+            // on it: an event log whose rows carry no time cannot be read in order.
+            createdAt: new \DateTimeImmutable(),
         ));
     }
 
