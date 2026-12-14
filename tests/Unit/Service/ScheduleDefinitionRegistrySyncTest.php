@@ -106,6 +106,36 @@ final class ScheduleDefinitionRegistrySyncTest extends TestCase
         self::assertSame(['fixture.service', 'fixture.plain'], $registry->declaredKeys());
     }
 
+    /** tk-scheduler-policy-typo-refused-at-sync */
+    #[Test]
+    public function a_policy_typo_is_reported_with_the_valid_values_and_not_stored(): void
+    {
+        $repository = new SyncFixtureRepository();
+
+        $problems = $this->registry([SyncFixtureTypoPolicyJob::class, SyncFixtureServiceJob::class], $repository)->sync();
+
+        self::assertSame(['fixture.service'], array_keys($repository->saved), 'the rest still sync');
+        self::assertSame([
+            'Schedule "fixture.typo": overlapPolicy "without_overlapping" is not one of allow, skip, delay.',
+            'Schedule "fixture.typo": misfirePolicy "once" is not one of skip, run_once, catch_up.',
+            'Schedule "fixture.typo": tenantMode "tenant" is not one of global, per_tenant, explicit_tenant.',
+            'Schedule "fixture.typo": maxAttempts is -1; it cannot be negative.',
+        ], $problems);
+    }
+
+    #[Test]
+    public function an_explicit_tenant_on_a_recurring_job_and_a_negative_backoff_are_reported(): void
+    {
+        $repository = new SyncFixtureRepository();
+
+        $problems = $this->registry([SyncFixtureExplicitTenantJob::class], $repository)->sync();
+
+        self::assertSame([], $repository->saved);
+        self::assertCount(2, $problems);
+        self::assertStringContainsString('tenantMode "explicit_tenant" cannot name a tenant', $problems[0]);
+        self::assertSame('Schedule "fixture.explicit": retryBackoffSeconds is -5; it cannot be negative.', $problems[1]);
+    }
+
     #[Test]
     public function a_malformed_attribute_is_reported_and_the_rest_still_sync(): void
     {
@@ -311,6 +341,24 @@ final class SyncFixtureRepository implements ScheduleDefinitionRepositoryInterfa
 #[AsService]
 #[AsScheduledJob(key: 'fixture.service', cronExpression: '*/5 * * * *')]
 final class SyncFixtureServiceJob implements ScheduledJobInterface
+{
+    public function handle(ScheduledJobContext $context): void
+    {
+    }
+}
+
+#[AsService]
+#[AsScheduledJob(key: 'fixture.typo', cronExpression: '*/5 * * * *', overlapPolicy: 'without_overlapping', misfirePolicy: 'once', tenantMode: 'tenant', maxAttempts: -1)]
+final class SyncFixtureTypoPolicyJob implements ScheduledJobInterface
+{
+    public function handle(ScheduledJobContext $context): void
+    {
+    }
+}
+
+#[AsService]
+#[AsScheduledJob(key: 'fixture.explicit', cronExpression: '*/5 * * * *', tenantMode: 'explicit_tenant', retryBackoffSeconds: -5)]
+final class SyncFixtureExplicitTenantJob implements ScheduledJobInterface
 {
     public function handle(ScheduledJobContext $context): void
     {
