@@ -82,6 +82,11 @@ final class ScheduleDefinitionRegistry
                 $problems[] = $e->getMessage();
                 continue;
             }
+            $declared = $attr->problems();
+            if ($declared !== []) {
+                array_push($problems, ...$declared);
+                continue;
+            }
 
             try {
                 $this->upsert($class, $attr, $cron);
