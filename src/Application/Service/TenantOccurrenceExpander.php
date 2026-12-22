@@ -7,6 +7,7 @@ namespace Semitexa\Scheduler\Application\Service;
 use Semitexa\Scheduler\Domain\Model\ScheduledOccurrence;
 use Semitexa\Scheduler\Domain\Enum\TenantScheduleMode;
 use Semitexa\Tenancy\Domain\Contract\TenantRepositoryInterface;
+use Semitexa\Tenancy\Domain\Enum\TenantStatus;
 use Semitexa\Tenancy\Domain\Model\Tenant;
 
 final class TenantOccurrenceExpander
@@ -16,7 +17,8 @@ final class TenantOccurrenceExpander
     ) {}
 
     /**
-     * Expand a single occurrence into one-per-tenant when mode is PerTenant.
+     * Expand a single occurrence into one per ACTIVE tenant when mode is PerTenant. An install
+     * whose tenants are all suspended has none to run for: no occurrence, not a tenant-blind one.
      *
      * An install with no tenancy at all — no repository wired, or none
      * configured — still gets exactly one occurrence, tenant-blind: "once per
@@ -46,6 +48,9 @@ final class TenantOccurrenceExpander
 
         $expanded = [];
         foreach ($tenants as $tenant) {
+            if ($tenant->status !== TenantStatus::Active) {
+                continue;
+            }
             $expanded[] = new ScheduledOccurrence(
                 scheduleKey: $occurrence->scheduleKey,
                 scheduledFor: $occurrence->scheduledFor,
