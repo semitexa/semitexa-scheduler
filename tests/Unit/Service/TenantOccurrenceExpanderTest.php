@@ -10,6 +10,7 @@ use Semitexa\Scheduler\Application\Service\TenantOccurrenceExpander;
 use Semitexa\Scheduler\Domain\Enum\TenantScheduleMode;
 use Semitexa\Scheduler\Domain\Model\ScheduledOccurrence;
 use Semitexa\Tenancy\Domain\Contract\TenantRepositoryInterface;
+use Semitexa\Tenancy\Domain\Enum\TenantStatus;
 use Semitexa\Tenancy\Domain\Model\Tenant;
 
 /**
@@ -53,6 +54,22 @@ final class TenantOccurrenceExpanderTest extends TestCase
                 'Tenant-scoped occurrence keys keep per-tenant planning idempotent.',
             );
         }
+    }
+
+    /** tk-scheduler-per-tenant-runs-suspended: a suspended site is not served, and its jobs went on running. */
+    #[Test]
+    public function a_tenant_that_is_not_active_gets_no_run(): void
+    {
+        $acme = Tenant::create('acme', 'Acme');
+        $dormant = Tenant::create('dormant', 'Dormant', TenantStatus::Suspended);
+        $gone = Tenant::create('gone', 'Gone', TenantStatus::Deleted);
+        $tenantsOf = fn (Tenant ...$tenants): array => array_map(
+            static fn (ScheduledOccurrence $o): ?string => $o->tenantId,
+            (new TenantOccurrenceExpander($this->repositoryWith(...$tenants)))->expand($this->occurrence(), TenantScheduleMode::PerTenant),
+        );
+
+        self::assertSame(['acme'], $tenantsOf($dormant, $acme, $gone));
+        self::assertSame([], $tenantsOf($dormant, $gone), 'none to run for is not an install without tenants: no tenant-blind run');
     }
 
     #[Test]
