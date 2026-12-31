@@ -115,6 +115,16 @@ final class ScheduledRunClaimLeaseTest extends TestCase
         self::assertNull($this->repository->claimNextDue('default', 'w-1', 60));
     }
 
+    /** The look finds it, the claim never does: SQLite holds a BLOB and a TEXT of the same bytes apart. */
+    #[Test]
+    public function a_run_that_cannot_be_claimed_does_not_hold_the_worker_for_ever(): void
+    {
+        $this->seedRun(status: 'pending', availableAt: '-1 minute');
+        $this->db->execute('UPDATE scheduler_runs SET id = CAST(id AS BLOB)');
+
+        self::assertNull($this->repository->claimNextDue('default', 'w-1', 60));
+    }
+
     #[Test]
     public function pending_run_with_a_live_lease_is_not_claimable(): void
     {

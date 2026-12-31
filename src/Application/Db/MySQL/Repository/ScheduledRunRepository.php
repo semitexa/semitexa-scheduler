@@ -85,15 +85,18 @@ final class ScheduledRunRepository implements ScheduledRunRepositoryInterface, S
     /**
      * Null says that nothing is due. A run another worker took between the look
      * and the claim says no such thing: the next one is tried, or a worker told
-     * to end when nothing is due would leave it. It comes to an end, as every
-     * loss is a run less in the pool.
+     * to end when nothing is due would leave it. Every loss is a run less in the
+     * pool; the same run again is one nobody can take (an id imported in another
+     * form), and looking on would never end.
      */
     public function claimNextDue(string $pool, string $workerId, int $leaseTtlSeconds): ?string
     {
-        while (($candidateId = $this->nextDue($pool)) !== null) {
+        $lost = null;
+        while (($candidateId = $this->nextDue($pool)) !== null && $candidateId !== $lost) {
             if ($this->claim($candidateId, $workerId, $leaseTtlSeconds)) {
                 return Uuid7::fromBytes($candidateId);
             }
+            $lost = $candidateId;
         }
 
         return null;
