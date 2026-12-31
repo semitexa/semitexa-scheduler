@@ -82,11 +82,30 @@ final class ScheduledRunRepository implements ScheduledRunRepositoryInterface, S
         $this->copyIntoMutableDomain($persisted, $entity);
     }
 
+    /**
+     * Null says that nothing is due. A run another worker took between the look
+     * and the claim says no such thing: the next one is tried, or a worker told
+     * to end when nothing is due would leave it. Every loss is a run less in the
+     * pool; the same run again is one nobody can take (an id imported in another
+     * form), and looking on would never end.
+     */
     public function claimNextDue(string $pool, string $workerId, int $leaseTtlSeconds): ?string
+    {
+        $lost = null;
+        while (($candidateId = $this->nextDue($pool)) !== null && $candidateId !== $lost) {
+            if ($this->claim($candidateId, $workerId, $leaseTtlSeconds)) {
+                return Uuid7::fromBytes($candidateId);
+            }
+            $lost = $candidateId;
+        }
+
+        return null;
+    }
+
+    private function nextDue(string $pool): ?string
     {
         $driver = $this->orm()->getDriver();
         $now = DatabaseClock::now($driver);
-        $leaseUntil = DatabaseClock::in($driver, $leaseTtlSeconds);
 
         $result = $this->adapter()->execute(
             "SELECT id FROM scheduler_runs
@@ -99,12 +118,16 @@ final class ScheduledRunRepository implements ScheduledRunRepositoryInterface, S
             ['pool' => $pool],
         );
 
-        $row = $result->rows[0] ?? null;
-        if ($row === null) {
-            return null;
-        }
+        $id = $result->rows[0]['id'] ?? null;
 
-        $candidateId = $row['id'];
+        return is_string($id) ? $id : null;
+    }
+
+    private function claim(string $candidateId, string $workerId, int $leaseTtlSeconds): bool
+    {
+        $driver = $this->orm()->getDriver();
+        $now = DatabaseClock::now($driver);
+        $leaseUntil = DatabaseClock::in($driver, $leaseTtlSeconds);
 
         $claimed = $this->adapter()->execute(
             "UPDATE scheduler_runs
@@ -122,11 +145,7 @@ final class ScheduledRunRepository implements ScheduledRunRepositoryInterface, S
             ],
         );
 
-        if ($claimed->rowCount === 0) {
-            return null;
-        }
-
-        return Uuid7::fromBytes($candidateId);
+        return $claimed->rowCount > 0;
     }
 
     public function renewLease(string $runId, string $workerId, int $leaseTtlSeconds): bool

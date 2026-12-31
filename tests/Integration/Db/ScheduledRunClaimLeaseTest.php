@@ -86,6 +86,45 @@ final class ScheduledRunClaimLeaseTest extends TestCase
         );
     }
 
+    /**
+     * Null means that nothing is due: scheduler:work --until-idle ends on it. The
+     * trigger is the other worker, who takes a run between our look and our claim,
+     * twelve times in a row.
+     */
+    #[Test]
+    public function runs_lost_to_another_worker_are_followed_by_the_next_one(): void
+    {
+        $lost = [];
+        for ($i = 0; $i < 12; $i++) {
+            $lost[] = $this->seedRun(status: 'pending', availableAt: '-10 minutes');
+        }
+        $next = $this->seedRun(status: 'pending', availableAt: '-1 minute');
+        $this->db->execute(sprintf(
+            "CREATE TRIGGER another_worker BEFORE UPDATE ON scheduler_runs WHEN NEW.lease_owner = 'w-1' AND hex(OLD.id) <> '%s'
+             BEGIN
+                 UPDATE scheduler_runs SET status = 'claimed', lease_owner = 'w-2', lease_expires_at = '2999-01-01 00:00:00' WHERE id = OLD.id;
+                 SELECT RAISE(IGNORE);
+             END",
+            strtoupper(bin2hex(Uuid7::toBytes($next))),
+        ));
+
+        self::assertSame($next, $this->repository->claimNextDue('default', 'w-1', 60));
+        foreach ($lost as $run) {
+            self::assertSame('w-2', $this->rowFor($run)['lease_owner']);
+        }
+        self::assertNull($this->repository->claimNextDue('default', 'w-1', 60));
+    }
+
+    /** The look finds it, the claim never does: SQLite holds a BLOB and a TEXT of the same bytes apart. */
+    #[Test]
+    public function a_run_that_cannot_be_claimed_does_not_hold_the_worker_for_ever(): void
+    {
+        $this->seedRun(status: 'pending', availableAt: '-1 minute');
+        $this->db->execute('UPDATE scheduler_runs SET id = CAST(id AS BLOB)');
+
+        self::assertNull($this->repository->claimNextDue('default', 'w-1', 60));
+    }
+
     #[Test]
     public function pending_run_with_a_live_lease_is_not_claimable(): void
     {

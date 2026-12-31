@@ -314,6 +314,27 @@ final class SchedulerWorkerEndToEndTest extends TestCase
         }
     }
 
+    /**
+     * scheduler:work --until-idle: what a small site's worker runs once a minute
+     * instead of keeping a process in memory. A retry that is not due yet is
+     * left for the next look, not waited for.
+     */
+    #[Test]
+    public function until_idle_it_runs_what_is_due_and_ends_instead_of_waiting(): void
+    {
+        $first = $this->dispatch(payload: ['order' => 1]);
+        $flaky = $this->dispatch(payload: ['fail' => 'flaky'], maxAttempts: 3, retryBackoffSeconds: 60);
+
+        [$worker, $loop] = $this->worker(stopWhenDrained: false);
+        $worker->run(null, true);
+
+        self::assertFalse($loop->deadlineHit, 'it went on polling: ' . $this->log());
+        self::assertSame([$first, $flaky, null], $loop->claims);
+        self::assertSame('succeeded', $this->row($first)['status']);
+        self::assertSame('retry_scheduled', $this->row($flaky)['status']);
+        self::assertStringContainsString('Scheduler worker stopped', $this->log());
+    }
+
     /** docker stop lands mid-pass (sweeping, reclaiming): the pass must not go on to claim and run a whole new job. */
     #[Test]
     public function a_stop_asked_during_a_pass_claims_nothing_new(): void
@@ -717,6 +738,7 @@ final class SchedulerWorkerEndToEndTest extends TestCase
         ?SchedulerLockRepositoryInterface $lockRepository = null,
         ?ScheduleDefinitionRepositoryInterface $definitions = null,
         ?ScheduleDefinitionRegistry $registry = null,
+        bool $stopWhenDrained = true,
     ): array
     {
         $loop = new DrainingRunRepository($runs ?? $this->runs, $this->orm->getAdapter(), $this->pool);
@@ -735,7 +757,7 @@ final class SchedulerWorkerEndToEndTest extends TestCase
             config: $config,
         );
         $worker->setOutput($this->output);
-        $loop->stopWhenDrained($worker);
+        $loop->stopWhenDrained($worker, $stopWhenDrained);
 
         return [$worker, $loop];
     }
@@ -929,6 +951,7 @@ final class DrainingRunRepository implements ScheduledRunRepositoryInterface
     public bool $stopDuringPass = false;
     private ?SchedulerWorker $worker = null;
     private float $deadline = 0.0;
+    private bool $drainedStops = true;
 
     public function __construct(
         private readonly ScheduledRunRepositoryInterface $inner,
@@ -936,9 +959,11 @@ final class DrainingRunRepository implements ScheduledRunRepositoryInterface
         private readonly string $pool,
     ) {}
 
-    public function stopWhenDrained(SchedulerWorker $worker): void
+    /** @param bool $drainedStops false: only the deadline and the claim limit stop the loop, for one that must end by itself */
+    public function stopWhenDrained(SchedulerWorker $worker, bool $drainedStops = true): void
     {
         $this->worker = $worker;
+        $this->drainedStops = $drainedStops;
         $this->deadline = microtime(true) + 30.0;
     }
 
@@ -950,7 +975,7 @@ final class DrainingRunRepository implements ScheduledRunRepositoryInterface
         if (microtime(true) > $this->deadline || count($this->claims) > 10) {
             $this->deadlineHit = true;
             $this->worker?->stop();
-        } elseif ($claimed === null && !$this->somethingDueSoon()) {
+        } elseif ($this->drainedStops && $claimed === null && !$this->somethingDueSoon()) {
             $this->worker?->stop();
         }
 

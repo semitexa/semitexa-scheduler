@@ -38,7 +38,8 @@ final class SchedulerWorker
         $this->output = $output;
     }
 
-    public function run(?string $pool = null): void
+    /** @param bool $untilIdle end when nothing is due, instead of waiting for more */
+    public function run(?string $pool = null, bool $untilIdle = false): void
     {
         $pool = $pool ?? $this->config->defaultPool;
         $workerId = gethostname() . ':' . getmypid() . ':' . bin2hex(random_bytes(4));
@@ -67,6 +68,9 @@ final class SchedulerWorker
             $runId = $this->leaseManager->claimNextDue($pool, $workerId);
 
             if ($runId === null) {
+                if ($untilIdle) {
+                    break;
+                }
                 sleep($this->config->pollIntervalSeconds);
                 continue;
             }
