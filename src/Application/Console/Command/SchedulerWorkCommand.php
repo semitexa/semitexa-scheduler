@@ -25,6 +25,7 @@ use Semitexa\Scheduler\Domain\Contract\SchedulerLockRepositoryInterface;
 use Symfony\Component\Console\Command\Command;
 use Symfony\Component\Console\Input\InputArgument;
 use Symfony\Component\Console\Input\InputInterface;
+use Symfony\Component\Console\Input\InputOption;
 use Symfony\Component\Console\Output\OutputInterface;
 use Symfony\Component\Console\Style\SymfonyStyle;
 
@@ -55,6 +56,11 @@ final class SchedulerWorkCommand extends Command
                  mode:        InputArgument::OPTIONAL,
                  description: 'Worker pool name (default: from SCHEDULER_DEFAULT_POOL env or "default")',
                  default:     null,
+             )
+             ->addOption(
+                 name:        'until-idle',
+                 mode:        InputOption::VALUE_NONE,
+                 description: 'Run what is due and end, instead of waiting for more',
              );
     }
 
@@ -100,7 +106,7 @@ final class SchedulerWorkCommand extends Command
             if (!$this->runRepo instanceof ScheduledRunRetentionInterface && $config->runRetentionDays > 0) {
                 $io->warning('Finished runs are not pruned: the run repository bound here does not implement ScheduledRunRetentionInterface.');
             }
-            $worker->run($pool);
+            $worker->run(is_string($pool) ? $pool : null, $input->getOption('until-idle') === true);
         } catch (\Throwable $e) {
             $io->error('Scheduler worker failed: ' . $e->getMessage());
             return Command::FAILURE;
