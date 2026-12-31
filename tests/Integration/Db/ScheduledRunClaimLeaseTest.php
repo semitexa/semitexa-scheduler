@@ -86,6 +86,29 @@ final class ScheduledRunClaimLeaseTest extends TestCase
         );
     }
 
+    /**
+     * Null means that nothing is due: scheduler:work --until-idle ends on it. The
+     * trigger is the other worker, who takes the run between our look and our claim.
+     */
+    #[Test]
+    public function a_run_lost_to_another_worker_is_followed_by_the_next_one(): void
+    {
+        $lost = $this->seedRun(status: 'pending', availableAt: '-10 minutes');
+        $next = $this->seedRun(status: 'pending', availableAt: '-1 minute');
+        $this->db->execute(sprintf(
+            "CREATE TRIGGER another_worker BEFORE UPDATE ON scheduler_runs WHEN NEW.lease_owner = 'w-1' AND hex(OLD.id) = '%s'
+             BEGIN
+                 UPDATE scheduler_runs SET status = 'claimed', lease_owner = 'w-2', lease_expires_at = '2999-01-01 00:00:00' WHERE id = OLD.id;
+                 SELECT RAISE(IGNORE);
+             END",
+            strtoupper(bin2hex(Uuid7::toBytes($lost))),
+        ));
+
+        self::assertSame($next, $this->repository->claimNextDue('default', 'w-1', 60));
+        self::assertSame('w-2', $this->rowFor($lost)['lease_owner']);
+        self::assertNull($this->repository->claimNextDue('default', 'w-1', 60));
+    }
+
     #[Test]
     public function pending_run_with_a_live_lease_is_not_claimable(): void
     {
