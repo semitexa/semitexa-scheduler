@@ -88,24 +88,30 @@ final class ScheduledRunClaimLeaseTest extends TestCase
 
     /**
      * Null means that nothing is due: scheduler:work --until-idle ends on it. The
-     * trigger is the other worker, who takes the run between our look and our claim.
+     * trigger is the other worker, who takes a run between our look and our claim,
+     * twelve times in a row.
      */
     #[Test]
-    public function a_run_lost_to_another_worker_is_followed_by_the_next_one(): void
+    public function runs_lost_to_another_worker_are_followed_by_the_next_one(): void
     {
-        $lost = $this->seedRun(status: 'pending', availableAt: '-10 minutes');
+        $lost = [];
+        for ($i = 0; $i < 12; $i++) {
+            $lost[] = $this->seedRun(status: 'pending', availableAt: '-10 minutes');
+        }
         $next = $this->seedRun(status: 'pending', availableAt: '-1 minute');
         $this->db->execute(sprintf(
-            "CREATE TRIGGER another_worker BEFORE UPDATE ON scheduler_runs WHEN NEW.lease_owner = 'w-1' AND hex(OLD.id) = '%s'
+            "CREATE TRIGGER another_worker BEFORE UPDATE ON scheduler_runs WHEN NEW.lease_owner = 'w-1' AND hex(OLD.id) <> '%s'
              BEGIN
                  UPDATE scheduler_runs SET status = 'claimed', lease_owner = 'w-2', lease_expires_at = '2999-01-01 00:00:00' WHERE id = OLD.id;
                  SELECT RAISE(IGNORE);
              END",
-            strtoupper(bin2hex(Uuid7::toBytes($lost))),
+            strtoupper(bin2hex(Uuid7::toBytes($next))),
         ));
 
         self::assertSame($next, $this->repository->claimNextDue('default', 'w-1', 60));
-        self::assertSame('w-2', $this->rowFor($lost)['lease_owner']);
+        foreach ($lost as $run) {
+            self::assertSame('w-2', $this->rowFor($run)['lease_owner']);
+        }
         self::assertNull($this->repository->claimNextDue('default', 'w-1', 60));
     }
 

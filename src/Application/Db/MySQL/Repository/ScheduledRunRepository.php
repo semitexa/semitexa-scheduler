@@ -26,9 +26,6 @@ final class ScheduledRunRepository implements ScheduledRunRepositoryInterface, S
     /** Keys per statement: bounds the IN list and its placeholders. */
     private const OCCURRENCE_KEY_CHUNK = 500;
 
-    /** Runs lost to other workers in a row before a claim gives up; each loss is a run that somebody took. */
-    private const CLAIM_ATTEMPTS = 10;
-
     #[InjectAsReadonly]
     protected OrmManager $orm;
 
@@ -88,15 +85,12 @@ final class ScheduledRunRepository implements ScheduledRunRepositoryInterface, S
     /**
      * Null says that nothing is due. A run another worker took between the look
      * and the claim says no such thing: the next one is tried, or a worker told
-     * to end when nothing is due would leave it.
+     * to end when nothing is due would leave it. It comes to an end, as every
+     * loss is a run less in the pool.
      */
     public function claimNextDue(string $pool, string $workerId, int $leaseTtlSeconds): ?string
     {
-        for ($attempt = 0; $attempt < self::CLAIM_ATTEMPTS; $attempt++) {
-            $candidateId = $this->nextDue($pool);
-            if ($candidateId === null) {
-                return null;
-            }
+        while (($candidateId = $this->nextDue($pool)) !== null) {
             if ($this->claim($candidateId, $workerId, $leaseTtlSeconds)) {
                 return Uuid7::fromBytes($candidateId);
             }
